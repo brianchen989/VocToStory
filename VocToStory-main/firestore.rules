@@ -1,0 +1,122 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Data model: users/{uid} contains the private profile; settings/preferences
+    // stores drawMode, selectedTags and stylePrompt; vocab/{wordId} stores the
+    // user's word and SRS fields; stories/{storyId} stores an immutable studySet.
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged(data, userId) {
+      return data.uid == userId;
+    }
+
+    function uidNotModified() {
+      return request.resource.data.uid == resource.data.uid;
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'updatedAt'])
+        && data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'updatedAt'])
+        && uidUnchanged(data, userId)
+        && data.email is string && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120
+        && data.photoURL is string && data.photoURL.size() <= 2048
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasOnly(['drawMode', 'selectedTags', 'stylePrompt', 'updatedAt'])
+        && data.keys().hasAll(['drawMode', 'selectedTags', 'stylePrompt', 'updatedAt'])
+        && data.drawMode in ['random', 'alphabetical']
+        && data.selectedTags is list && data.selectedTags.size() <= 3
+        && data.stylePrompt is string && data.stylePrompt.size() <= 4000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVocab(data) {
+      return data.keys().hasOnly([
+          'word', 'chinese', 'example', 'stage', 'lastReviewed',
+          'nextReviewDate', 'randomKey', 'deck', 'createdAt'
+        ])
+        && data.keys().hasAll([
+          'word', 'stage', 'lastReviewed', 'nextReviewDate',
+          'randomKey', 'deck', 'createdAt'
+        ])
+        && data.word is string && data.word.size() > 0 && data.word.size() <= 120
+        && data.stage is int && data.stage >= 0 && data.stage <= 5
+        && (data.lastReviewed == null || (data.lastReviewed is string && data.lastReviewed.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && (data.nextReviewDate == null || (data.nextReviewDate is string && data.nextReviewDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && data.randomKey is number && data.randomKey >= 0 && data.randomKey <= 1
+        && data.deck is string && data.deck.size() <= 100
+        && (!('chinese' in data) || (data.chinese is string && data.chinese.size() <= 500))
+        && (!('example' in data) || (data.example is string && data.example.size() <= 2000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStory(data) {
+      return data.keys().hasOnly(['studySet', 'createdAt'])
+        && data.keys().hasAll(['studySet', 'createdAt'])
+        && data.studySet is map
+        && data.studySet.keys().hasOnly([
+          'model', 'stylePromptUsed', 'newWords', 'reviewWords',
+          'newWordCards', 'newWordsArticle', 'reviewArticles'
+        ])
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidUser(request.resource.data, userId)
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidUser(request.resource.data, userId)
+        && uidNotModified();
+      allow delete: if false;
+
+      match /settings/{settingsId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && settingsId == 'preferences'
+          && isValidSettings(request.resource.data)
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && settingsId == 'preferences'
+          && isValidSettings(request.resource.data);
+        allow delete: if false;
+      }
+
+      match /vocab/{wordId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidVocab(request.resource.data)
+          && request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidVocab(request.resource.data)
+          && request.resource.data.word == resource.data.word
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /stories/{storyId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidStory(request.resource.data)
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // Default deny for every collection not explicitly listed above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
